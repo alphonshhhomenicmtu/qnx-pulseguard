@@ -96,8 +96,9 @@ inline uint64_t now_us() noexcept {
 }
 
 // On-wire timestamp is 20 bits (bits 19..0 of the 32-bit pulse value) so the
-// epoch field can occupy 8 bits. The historic helper names stay stable.
+// epoch field can occupy 8 bits (bits 27..20). The historic helper names stay stable.
 inline constexpr uint32_t kPulseTsMask = 0x000FFFFFU;
+inline constexpr uint32_t kPulseEpochMask = 0xFFU;
 
 inline constexpr uint32_t pack_ts_us24(uint64_t ts_us) noexcept {
     return static_cast<uint32_t>(ts_us & kPulseTsMask);

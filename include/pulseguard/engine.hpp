@@ -334,8 +334,8 @@ private:
         slot.send_handshake_epoch.store(is_respawn ? epoch : 0, std::memory_order_release);
         slot.stop_flag.store(false, std::memory_order_release);
 
-        auto* arg = &launch_args_[static_cast<std::size_t>(worker_id) * 16U +
-                                 (epoch % 16U)];
+        auto* arg = &launch_args_[static_cast<std::size_t>(worker_id) * 64U +
+                                 (epoch % 64U)];
         arg->slot = &slot;
         arg->epoch = epoch;
         arg->is_respawn = is_respawn;
@@ -538,11 +538,12 @@ private:
                 std::lock_guard<std::mutex> lock(state_mtx_);
                 ring_.drain([&](const PulseSample& s) {
                     processed_any = true;
-                    total_pulses_.fetch_add(1, std::memory_order_relaxed);
-                    global_hist_.record(s.ipc_latency_us);
-                    watchdog_.on_pulse(s.worker_id, s.ipc_latency_us, s.recv_ns, s.epoch,
-                                       s.kind == PulseKind::RestartHandshake,
-                                       s.inversion_signal);
+                    if (watchdog_.on_pulse(s.worker_id, s.ipc_latency_us, s.recv_ns, s.epoch,
+                                           s.kind == PulseKind::RestartHandshake,
+                                           s.inversion_signal)) {
+                        total_pulses_.fetch_add(1, std::memory_order_relaxed);
+                        global_hist_.record(s.ipc_latency_us);
+                    }
                 });
 
                 const uint64_t tick_ns = now_ns();
@@ -563,10 +564,11 @@ private:
         // Final drain & publish before exit.
         std::lock_guard<std::mutex> lock(state_mtx_);
         ring_.drain([&](const PulseSample& s) {
-            total_pulses_.fetch_add(1, std::memory_order_relaxed);
-            global_hist_.record(s.ipc_latency_us);
-            watchdog_.on_pulse(s.worker_id, s.ipc_latency_us, s.recv_ns, s.epoch,
-                               s.kind == PulseKind::RestartHandshake, s.inversion_signal);
+            if (watchdog_.on_pulse(s.worker_id, s.ipc_latency_us, s.recv_ns, s.epoch,
+                                   s.kind == PulseKind::RestartHandshake, s.inversion_signal)) {
+                total_pulses_.fetch_add(1, std::memory_order_relaxed);
+                global_hist_.record(s.ipc_latency_us);
+            }
         });
         emit_new_events_locked();
         publish_snapshot_locked(now_ns());
@@ -619,7 +621,7 @@ private:
     uint64_t last_emitted_event_idx_{0};
 
     std::array<WorkerSlot, kMaxWorkers> slots_{};
-    std::array<WorkerLaunchArg, kMaxWorkers * 16> launch_args_{};
+    std::array<WorkerLaunchArg, kMaxWorkers * 64> launch_args_{};
 
     std::mutex retired_mtx_{};
     std::array<pthread_t, 64> retired_tids_{};

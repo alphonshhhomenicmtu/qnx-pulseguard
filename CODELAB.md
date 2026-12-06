@@ -47,7 +47,7 @@ cd qnx-2026-pulseguard
 make CXX=clang++ test
 ```
 
-You should see `31/31 tests passed` with zero compiler warnings.
+You should see `33/33 tests passed` with zero compiler warnings.
 
 ### 1.2 Cross-Compile for QNX SDP 8.0
 
@@ -207,7 +207,7 @@ Three mechanisms keep recovery deterministic and chatter-free:
 
 1. **Hysteresis (`warn_hysteresis = 3`):** A single borderline jitter spike puts the worker in `WARN`, and it returns to `OK` only after 3 consecutive healthy pulses.
 2. **Priority-Inversion Ceiling Escalation (`PTHREAD_PRIO_INHERIT` + Ceiling `45`):** When a low-priority contender blocks a critical worker on the shared resource mutex (`shared_bus_mtx_`), the watchdog flags `PRIORITY_INVERSION` and escalates the worker to `ceiling_priority = 45` until normal cadence resumes.
-3. **Epoch Fencing During Respawn:** When `BREACH` fires, the watchdog increments `expected_epoch`, marks `fault_detected_ns`, retires the stalled thread, and launches the replacement thread with `new_epoch`. A `RestartHandshake` completes recovery only when its epoch equals `expected_epoch` in full. Epoch 17 therefore rejects stale epoch 1 instead of treating the shared low nibble as `RESPAWN_COMPLETE`. Recovery latency is measured from `fault_detected_ns` to that matching handshake.
+3. **Epoch Fencing During & After Respawn:** When `BREACH` fires, the watchdog increments `expected_epoch`, marks `fault_detected_ns`, retires the stalled thread, and launches the replacement thread with `new_epoch`. A `RestartHandshake` completes recovery only when its 8-bit wire epoch matches `expected_epoch & 0xFF` (keeping epoch 17 distinct from stale epoch 1 while wrapping cleanly past 255), and late pre-crash heartbeats from retired epochs are dropped even after recovery finishes. Recovery latency is measured from `fault_detected_ns` to that matching handshake.
 
 ### Hands-On Fault Injection Experiment
 
@@ -257,7 +257,7 @@ Use **Play**, **Step +1**, **Jump to Fault**, or **Load .jsonl** to inspect your
 | Check | Expected Result | Command |
 |---|---|---|
 | Clean `-Werror` build | `0` warnings, `3` binaries built | `make CXX=clang++ clean all` |
-| Unit + E2E tests | `31/31` passed, `0` hot-path allocations | `make CXX=clang++ test` |
+| Unit + E2E tests | `33/33` passed, `0` hot-path allocations | `make CXX=clang++ test` |
 | Sub-10ms recovery | `cpu_stall` & `missed_pulse` `< 10,000 us` | `./build/fault_injector --mode all` |
 | `/dev/pulseguard` (QNX) | JSONL snapshot printed by `cat /dev/pulseguard` | See [QNX_QEMU_RUNBOOK.md](QNX_QEMU_RUNBOOK.md) |
 

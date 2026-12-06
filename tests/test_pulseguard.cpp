@@ -506,6 +506,88 @@ bool test_watchdog_epoch_wrap_rejects_stale_epoch() {
     return true;
 }
 
+bool test_watchdog_rejects_late_stale_heartbeat_after_restart() {
+    MockWatchdogCallbacks cb{};
+    pulseguard::DeadlineWatchdog wd;
+    wd.set_callbacks(mock_respawn, mock_escalate, &cb);
+
+    pulseguard::WorkerConfig wc{};
+    wc.worker_id = 3;
+    wc.warn_deadline_us = 2000;
+    wc.breach_deadline_us = 4000;
+    wc.warn_hysteresis = 2;
+    PG_ASSERT(wd.register_worker(wc));
+
+    uint64_t t = 3'000'000'000ULL;
+    PG_ASSERT(wd.on_pulse(3, 15, t, 1, false, false));
+    t += 5'000'000ULL;
+    PG_ASSERT(wd.on_pulse(3, 5000, t, 1, false, false));
+    PG_ASSERT(wd.worker(3)->state == pulseguard::WorkerState::RECOVERING);
+
+    // Complete recovery to epoch 2.
+    t += 300'000ULL;
+    PG_ASSERT(wd.on_pulse(3, 12, t, 2, true, false));
+    PG_ASSERT(wd.worker(3)->state == pulseguard::WorkerState::RESTARTED);
+    const uint64_t pulses_after_restart = wd.worker(3)->pulses_received;
+    const uint64_t restarts_after_restart = wd.worker(3)->restarts;
+
+    // A late pre-crash heartbeat from retired epoch 1 with huge latency must be dropped
+    // and must neither pollute the histogram nor trigger a spurious breach.
+    PG_ASSERT(!wd.on_pulse(3, 9000, t + 50'000ULL, 1, false, false));
+    PG_ASSERT(wd.worker(3)->pulses_received == pulses_after_restart);
+    PG_ASSERT(wd.worker(3)->restarts == restarts_after_restart);
+    PG_ASSERT(wd.worker(3)->state == pulseguard::WorkerState::RESTARTED);
+
+    // A duplicate handshake after recovery must also be ignored.
+    PG_ASSERT(!wd.on_pulse(3, 10, t + 100'000ULL, 2, true, false));
+    PG_ASSERT(wd.worker(3)->pulses_received == pulses_after_restart);
+    return true;
+}
+
+bool test_watchdog_wire_8bit_epoch_wrap_at_256() {
+    MockWatchdogCallbacks cb{};
+    pulseguard::DeadlineWatchdog wd;
+    wd.set_callbacks(mock_respawn, mock_escalate, &cb);
+
+    pulseguard::WorkerConfig wc{};
+    wc.worker_id = 5;
+    wc.warn_deadline_us = 2000;
+    wc.breach_deadline_us = 4000;
+    wc.breach_consecutive_limit = 1;
+    PG_ASSERT(wd.register_worker(wc));
+
+    uint64_t t = 4'000'000'000ULL;
+    uint32_t epoch = 1;
+    PG_ASSERT(wd.on_pulse(5, 10, t, epoch, false, false));
+
+    // Walk 255 restarts through the actual 8-bit wire packer so expected_epoch reaches 256
+    // (whose wire representation wraps to 0) without deadlocking recovery.
+    for (uint32_t step = 0; step < 255; ++step) {
+        uint8_t wid = 0;
+        uint16_t wire_ep = 0;
+        uint32_t ts = 0;
+
+        t += 5'000'000ULL;
+        const int32_t breach_wire = pulseguard::pack_pulse_value(5, static_cast<uint16_t>(epoch), 100U);
+        pulseguard::unpack_pulse_value(breach_wire, wid, wire_ep, ts);
+        PG_ASSERT(wd.on_pulse(wid, 5000, t, wire_ep, false, false));
+        PG_ASSERT(wd.worker(5)->state == pulseguard::WorkerState::RECOVERING);
+
+        const uint32_t next_epoch = epoch + 1;
+        t += 200'000ULL;
+        const int32_t hs_wire = pulseguard::pack_pulse_value(5, static_cast<uint16_t>(next_epoch), 100U);
+        pulseguard::unpack_pulse_value(hs_wire, wid, wire_ep, ts);
+        PG_ASSERT(wd.on_pulse(wid, 11, t, wire_ep, true, false));
+        PG_ASSERT(wd.worker(5)->state == pulseguard::WorkerState::RESTARTED);
+        PG_ASSERT(wd.worker(5)->epoch == next_epoch);
+        epoch = next_epoch;
+    }
+
+    PG_ASSERT(epoch == 256);
+    PG_ASSERT(wd.worker(5)->completed_recoveries == 255);
+    return true;
+}
+
 bool test_watchdog_tick_missed_pulse() {
     MockWatchdogCallbacks cb{};
     pulseguard::DeadlineWatchdog wd;
@@ -894,6 +976,8 @@ int main() {
     RUN_TEST(test_watchdog_warn_and_hysteresis);
     RUN_TEST(test_watchdog_breach_stale_epoch_and_handshake);
     RUN_TEST(test_watchdog_epoch_wrap_rejects_stale_epoch);
+    RUN_TEST(test_watchdog_rejects_late_stale_heartbeat_after_restart);
+    RUN_TEST(test_watchdog_wire_8bit_epoch_wrap_at_256);
     RUN_TEST(test_watchdog_tick_missed_pulse);
     RUN_TEST(test_watchdog_priority_inversion_escalation);
     RUN_TEST(test_watchdog_event_ring_wrap);

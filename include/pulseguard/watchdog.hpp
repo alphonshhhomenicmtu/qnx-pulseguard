@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pulseguard/clock.hpp"
 #include "pulseguard/histogram.hpp"
 
 #include <algorithm>
@@ -176,26 +177,34 @@ public:
         return true;
     }
 
-    void on_pulse(uint8_t worker_id, uint64_t ipc_latency_us, uint64_t recv_ns,
+    bool on_pulse(uint8_t worker_id, uint64_t ipc_latency_us, uint64_t recv_ns,
                   uint32_t epoch, bool is_restart_handshake,
                   bool inversion_signal) noexcept {
         if (worker_id >= kMaxWorkers) {
-            return;
+            return false;
         }
         WorkerStatus& w = workers_[worker_id];
         if (!w.registered) {
-            return;
+            return false;
         }
 
-        // Ignore stale pre-restart pulses while awaiting the next epoch handshake.
-        // Full-width compare: epoch 17 must not accept stale epoch 1 just because
-        // both share the low nibble 0x1.
-        if (w.state == WorkerState::RECOVERING && !is_restart_handshake) {
-            return;
-        }
-        if (w.state == WorkerState::RECOVERING && is_restart_handshake &&
-            epoch != w.expected_epoch) {
-            return;
+        const uint32_t wire_epoch = epoch & kPulseEpochMask;
+
+        // Enforce 8-bit wire epoch fencing both during recovery and after restart:
+        // - While RECOVERING, only the RestartHandshake for expected_epoch completes recovery.
+        //   Comparing modulo 256 (0xFF) keeps epoch 17 distinct from stale epoch 1 while
+        //   preventing deadlock when wire epochs wrap past 255.
+        // - Outside RECOVERING, drop stale pre-crash pulses from retired epochs and
+        //   redundant handshake pulses so late threads cannot pollute telemetry or trigger false faults.
+        if (w.state == WorkerState::RECOVERING) {
+            if (!is_restart_handshake ||
+                wire_epoch != (w.expected_epoch & kPulseEpochMask)) {
+                return false;
+            }
+        } else {
+            if (is_restart_handshake || wire_epoch != (w.epoch & kPulseEpochMask)) {
+                return false;
+            }
         }
 
         uint64_t gap_us = ipc_latency_us;
@@ -223,7 +232,7 @@ public:
             w.consecutive_ok = 1;
             transition(w, WorkerState::RESTARTED, FaultReason::RESPAWN_COMPLETE, recv_ns,
                        ipc_latency_us, rec_us);
-            return;
+            return true;
         }
 
         if (inversion_signal) {
@@ -245,7 +254,7 @@ public:
                     ipc_latency_us > w.config.breach_deadline_us ? FaultReason::CPU_STALL
                                                                  : FaultReason::DEADLINE_BREACH);
             }
-            return;
+            return true;
         }
 
         w.consecutive_breach = 0;
@@ -259,7 +268,7 @@ public:
                                             : FaultReason::WARN_JITTER,
                            recv_ns, effective_delay_us, 0);
             }
-            return;
+            return true;
         }
 
         // Healthy pulse
@@ -273,6 +282,7 @@ public:
                            ipc_latency_us, 0);
             }
         }
+        return true;
     }
 
     void report_priority_inversion(uint8_t worker_id, uint64_t now_ns,

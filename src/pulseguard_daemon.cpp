@@ -1,5 +1,6 @@
 #include "pulseguard/engine.hpp"
 
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -9,6 +10,23 @@
 namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
+
+bool parse_u64_arg(const char* raw, uint64_t min_val, uint64_t max_val, uint64_t& out) {
+    if (!raw || raw[0] == '\0' || raw[0] == '-') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(raw, &end, 10);
+    if (errno != 0 || end == raw || *end != '\0') {
+        return false;
+    }
+    if (v < min_val || v > max_val) {
+        return false;
+    }
+    out = static_cast<uint64_t>(v);
+    return true;
+}
 
 void handle_signal(int) {
     g_stop = 1;
@@ -46,21 +64,46 @@ int main(int argc, char** argv) {
     bool quiet = false;
 
     for (int i = 1; i < argc; ++i) {
+        uint64_t parsed = 0;
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
         } else if (std::strcmp(argv[i], "--workers") == 0 && i + 1 < argc) {
-            cfg.num_workers = static_cast<uint8_t>(std::atoi(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, pulseguard::PulseGuardEngine::kMaxWorkers, parsed)) {
+                std::cerr << "Invalid --workers value (expected 1..8)\n";
+                return 1;
+            }
+            cfg.num_workers = static_cast<uint8_t>(parsed);
         } else if (std::strcmp(argv[i], "--duration-ms") == 0 && i + 1 < argc) {
-            duration_ms = std::atoi(argv[++i]);
+            if (!parse_u64_arg(argv[++i], 0, 86'400'000, parsed)) {
+                std::cerr << "Invalid --duration-ms value\n";
+                return 1;
+            }
+            duration_ms = static_cast<int>(parsed);
         } else if (std::strcmp(argv[i], "--period-us") == 0 && i + 1 < argc) {
-            cfg.period_us = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 100, 1'000'000, parsed)) {
+                std::cerr << "Invalid --period-us value (expected 100..1000000)\n";
+                return 1;
+            }
+            cfg.period_us = parsed;
         } else if (std::strcmp(argv[i], "--warn-us") == 0 && i + 1 < argc) {
-            cfg.warn_deadline_us = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, 10'000'000, parsed)) {
+                std::cerr << "Invalid --warn-us value\n";
+                return 1;
+            }
+            cfg.warn_deadline_us = parsed;
         } else if (std::strcmp(argv[i], "--breach-us") == 0 && i + 1 < argc) {
-            cfg.breach_deadline_us = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, 10'000'000, parsed)) {
+                std::cerr << "Invalid --breach-us value\n";
+                return 1;
+            }
+            cfg.breach_deadline_us = parsed;
         } else if (std::strcmp(argv[i], "--interval-ms") == 0 && i + 1 < argc) {
-            cfg.telemetry_interval_ms = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, 60'000, parsed)) {
+                std::cerr << "Invalid --interval-ms value\n";
+                return 1;
+            }
+            cfg.telemetry_interval_ms = parsed;
         } else if (std::strcmp(argv[i], "--device-path") == 0 && i + 1 < argc) {
             cfg.resmgr.device_path = argv[++i];
         } else if (std::strcmp(argv[i], "--jsonl-out") == 0 && i + 1 < argc) {
@@ -68,14 +111,22 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--snapshot-out") == 0 && i + 1 < argc) {
             cfg.resmgr.host_snapshot_path = argv[++i];
         } else if (std::strcmp(argv[i], "--inject-at-ms") == 0 && i + 1 < argc) {
-            inject_at_ms = std::atoi(argv[++i]);
+            if (!parse_u64_arg(argv[++i], 0, 86'400'000, parsed)) {
+                std::cerr << "Invalid --inject-at-ms value\n";
+                return 1;
+            }
+            inject_at_ms = static_cast<int>(parsed);
         } else if (std::strcmp(argv[i], "--quiet") == 0) {
             quiet = true;
         } else {
-            std::cerr << "Unknown argument: " << argv[i] << "\n";
+            std::cerr << "Unknown or incomplete argument: " << argv[i] << "\n";
             print_usage(argv[0]);
             return 1;
         }
+    }
+    if (cfg.breach_deadline_us < cfg.warn_deadline_us) {
+        std::cerr << "Invalid thresholds: --breach-us must be >= --warn-us\n";
+        return 1;
     }
 
     std::signal(SIGINT, handle_signal);

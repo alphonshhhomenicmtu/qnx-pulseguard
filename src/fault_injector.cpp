@@ -1,5 +1,6 @@
 #include "pulseguard/engine.hpp"
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -7,15 +8,32 @@
 
 namespace {
 
+bool parse_u64_arg(const char* raw, uint64_t min_val, uint64_t max_val, uint64_t& out) {
+    if (!raw || raw[0] == '\0' || raw[0] == '-') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long v = std::strtoull(raw, &end, 10);
+    if (errno != 0 || end == raw || *end != '\0') {
+        return false;
+    }
+    if (v < min_val || v > max_val) {
+        return false;
+    }
+    out = static_cast<uint64_t>(v);
+    return true;
+}
+
 void print_usage(const char* prog) {
     std::cout
         << "Usage: " << prog << " [options]\n"
         << "  --mode MODE          cpu_stall | missed_pulse | priority_inversion | all (default all)\n"
-        << "  --workers N          Number of workers (default 3)\n"
+        << "  --workers N          Number of workers (1..8, default 3)\n"
         << "  --period-us N        Pulse cadence in us (default 1000)\n"
         << "  --warn-us N          Warn threshold in us (default 3500)\n"
         << "  --breach-us N        Breach threshold in us (default 6500)\n"
-        << "  --stall-ms N         Injected stall duration in ms (default 12)\n"
+        << "  --stall-ms N         Injected stall duration in ms (default 14)\n"
         << "  --jsonl-out PATH     JSONL telemetry output path (default pulseguard_telemetry.jsonl)\n";
 }
 
@@ -57,28 +75,60 @@ int main(int argc, char** argv) {
     uint64_t stall_ms = 14;
 
     for (int i = 1; i < argc; ++i) {
+        uint64_t parsed = 0;
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
         } else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             mode = argv[++i];
+            if (std::strcmp(mode, "all") != 0 && std::strcmp(mode, "cpu_stall") != 0 &&
+                std::strcmp(mode, "missed_pulse") != 0 &&
+                std::strcmp(mode, "priority_inversion") != 0) {
+                std::cerr << "Invalid --mode value: " << mode << "\n";
+                print_usage(argv[0]);
+                return 1;
+            }
         } else if (std::strcmp(argv[i], "--workers") == 0 && i + 1 < argc) {
-            cfg.num_workers = static_cast<uint8_t>(std::atoi(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, pulseguard::PulseGuardEngine::kMaxWorkers, parsed)) {
+                std::cerr << "Invalid --workers value (expected 1..8)\n";
+                return 1;
+            }
+            cfg.num_workers = static_cast<uint8_t>(parsed);
         } else if (std::strcmp(argv[i], "--period-us") == 0 && i + 1 < argc) {
-            cfg.period_us = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 100, 1'000'000, parsed)) {
+                std::cerr << "Invalid --period-us value (expected 100..1000000)\n";
+                return 1;
+            }
+            cfg.period_us = parsed;
         } else if (std::strcmp(argv[i], "--warn-us") == 0 && i + 1 < argc) {
-            cfg.warn_deadline_us = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, 10'000'000, parsed)) {
+                std::cerr << "Invalid --warn-us value\n";
+                return 1;
+            }
+            cfg.warn_deadline_us = parsed;
         } else if (std::strcmp(argv[i], "--breach-us") == 0 && i + 1 < argc) {
-            cfg.breach_deadline_us = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, 10'000'000, parsed)) {
+                std::cerr << "Invalid --breach-us value\n";
+                return 1;
+            }
+            cfg.breach_deadline_us = parsed;
         } else if (std::strcmp(argv[i], "--stall-ms") == 0 && i + 1 < argc) {
-            stall_ms = static_cast<uint64_t>(std::atoll(argv[++i]));
+            if (!parse_u64_arg(argv[++i], 1, 60'000, parsed)) {
+                std::cerr << "Invalid --stall-ms value (expected 1..60000)\n";
+                return 1;
+            }
+            stall_ms = parsed;
         } else if (std::strcmp(argv[i], "--jsonl-out") == 0 && i + 1 < argc) {
             cfg.resmgr.host_jsonl_path = argv[++i];
         } else {
-            std::cerr << "Unknown argument: " << argv[i] << "\n";
+            std::cerr << "Unknown or incomplete argument: " << argv[i] << "\n";
             print_usage(argv[0]);
             return 1;
         }
+    }
+    if (cfg.breach_deadline_us < cfg.warn_deadline_us) {
+        std::cerr << "Invalid thresholds: --breach-us must be >= --warn-us\n";
+        return 1;
     }
 
     pulseguard::PulseGuardEngine engine;
