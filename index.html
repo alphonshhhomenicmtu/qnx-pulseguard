@@ -100,6 +100,7 @@
     margin: 0 auto;
     padding: 12px 24px 18px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 11px;
   }
   .kpi-grid {
@@ -112,6 +113,11 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px 16px;
+    min-width: 0;
+  }
+  .two-col > *,
+  .inspector-grid > * {
+    min-width: 0;
   }
   .kpi-label {
     font-size: 11px;
@@ -499,9 +505,27 @@ function parseJsonl(text) {
   return { parsed, raw };
 }
 
+const VALID_STATES = new Set(['OK', 'WARN', 'BREACH', 'RECOVERING', 'RESTARTED']);
+
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeStateClass(state) {
+  return VALID_STATES.has(state) ? state : 'OK';
+}
+
 function loadDataset(text, sourceLabel) {
   const { parsed, raw } = parseJsonl(text);
-  if (!parsed.length) return;
+  if (!parsed.length) {
+    document.getElementById('source-badge').textContent = 'INVALID JSONL (0 RECORDS)';
+    return;
+  }
   records = parsed;
   rawLines = raw;
   cursor = records.length - 1;
@@ -600,20 +624,21 @@ function renderWorkers(tel, recentFault) {
         : (state === 'WARN' || inv
           ? 'var(--amber)'
           : (state === 'RESTARTED' ? 'var(--cyan)' : 'var(--emerald)')));
+    const stateClass = safeStateClass(state);
     return `
       <div class="worker-row">
         <div class="worker-top">
-          <span class="mono" style="font-weight:700;">#${w.id} ${w.name}</span>
-          <span class="state-badge state-${state} mono">${state}${inv ? ' · PI-CEIL' : ''}</span>
+          <span class="mono" style="font-weight:700;">#${Number(w.id)} ${escapeHtml(w.name)}</span>
+          <span class="state-badge state-${stateClass} mono">${escapeHtml(state)}${inv ? ' · PI-CEIL' : ''}</span>
         </div>
         <div class="gauge-track"><div class="gauge-fill" style="width:${utilPct}%;background:${barColor};"></div></div>
         <div class="worker-meta mono">
-          <span>prio: ${prio}</span>
-          <span>epoch: ${epoch}</span>
-          <span>pulses: ${w.pulses}</span>
-          <span>p99: ${w.p99_us} us</span>
-          <span>restarts: ${w.restarts}</span>
-          <span>rec: ${recUs > 0 ? recUs + ' us' : '--'}</span>
+          <span>prio: ${Number(prio)}</span>
+          <span>epoch: ${Number(epoch)}</span>
+          <span>pulses: ${Number(w.pulses)}</span>
+          <span>p99: ${Number(w.p99_us)} us</span>
+          <span>restarts: ${Number(w.restarts)}</span>
+          <span>rec: ${recUs > 0 ? Number(recUs) + ' us' : '--'}</span>
         </div>
       </div>`;
   }).join('');
@@ -625,13 +650,13 @@ function renderEvents(idx) {
   document.getElementById('event-count-label').textContent = `${events.length} fault / hysteresis events`;
   const rows = events.slice().reverse().slice(0, 40).map((ev, i) => `
     <tr class="${i === 0 && records[idx].seq === ev.seq ? 'active-row' : ''}">
-      <td>${ev.seq}</td>
-      <td>${ev.worker}</td>
-      <td><span class="state-badge state-${ev.to}">${ev.from} &rarr; ${ev.to}</span></td>
-      <td>${ev.reason}</td>
-      <td>${ev.latency_us} us</td>
-      <td style="color:${ev.recovery_us > 0 ? 'var(--emerald)' : 'var(--muted)'};">${ev.recovery_us > 0 ? ev.recovery_us + ' us' : '--'}</td>
-      <td>${ev.epoch}</td>
+      <td>${Number(ev.seq)}</td>
+      <td>${escapeHtml(ev.worker)}</td>
+      <td><span class="state-badge state-${safeStateClass(ev.to)}">${escapeHtml(ev.from)} &rarr; ${escapeHtml(ev.to)}</span></td>
+      <td>${escapeHtml(ev.reason)}</td>
+      <td>${Number(ev.latency_us)} us</td>
+      <td style="color:${ev.recovery_us > 0 ? 'var(--emerald)' : 'var(--muted)'};">${ev.recovery_us > 0 ? Number(ev.recovery_us) + ' us' : '--'}</td>
+      <td>${Number(ev.epoch)}</td>
       <td>${ev.inversion ? 'YES' : 'no'}</td>
     </tr>`);
   tbody.innerHTML = rows.join('');
@@ -681,7 +706,8 @@ function renderAt(idx) {
     const activeRecUs = (cur.type === 'fault_event' && cur.recovery_us > 0) ? cur.recovery_us : tel.last_recovery_us;
     const seenRestarts = records.slice(0, cursor + 1).filter(r => r.type === 'fault_event' && r.to === 'RESTARTED').length;
     const activeRestarts = Math.max(tel.restarts, seenRestarts);
-    const activeInversions = (cur.type === 'fault_event' && cur.inversion && tel.inversions === 0) ? 1 : tel.inversions;
+    const seenInversions = records.slice(0, cursor + 1).filter(r => r.type === 'fault_event' && r.reason === 'PRIORITY_INVERSION' && r.from === r.to).length;
+    const activeInversions = Math.max(tel.inversions, seenInversions);
     document.getElementById('kpi-p50-p99').textContent = `${tel.p50_us} / ${tel.p99_us} us`;
     document.getElementById('kpi-mean').textContent = `mean: ${Number(tel.mean_us).toFixed(2)} us · p95: ${tel.p95_us} us`;
     document.getElementById('kpi-p999-max').textContent = `${tel.p999_us} / ${tel.max_us} us`;
