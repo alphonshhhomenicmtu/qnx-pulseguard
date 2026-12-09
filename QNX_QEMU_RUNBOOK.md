@@ -6,9 +6,10 @@ This runbook documents how to cross-compile `QNX-PulseGuard` with **QNX SDP 8.0*
 
 ## 1. Prerequisites
 
-1. Register and install **QNX Software Center** + **QNX SDP 8.0** (QNX Everywhere).
-2. Install QEMU on your host (`brew install qemu` on macOS, `sudo apt install qemu-system-x86 qemu-system-arm` on Ubuntu/Debian).
-3. Source the QNX SDP 8.0 environment in your terminal:
+1. Register and install **QNX Software Center** + **QNX SDP 8.0** (QNX Everywhere) on a supported **x86_64 Linux (Ubuntu/RHEL) or x86_64 Windows** host.
+   - *Note for macOS / Apple Silicon developers:* QNX SDP 8.0 does not natively support macOS hosts. On macOS, run the native POSIX/Clang host-parity build and 34-test suite directly (`make CXX=clang++ test`), or run QNX SDP 8.0 cross-compilation (`q++`) inside an x86_64 Linux VM or container.
+2. Install QEMU on your target execution host (`sudo apt install qemu-system-x86 qemu-system-arm` on Ubuntu/Debian, or `brew install qemu` on macOS for booting pre-built QNX QEMU images).
+3. Source the QNX SDP 8.0 environment in your Linux/Windows shell:
 
 ```sh
 source ~/qnx800/qnxsdp-env.sh

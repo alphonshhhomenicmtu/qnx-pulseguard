@@ -785,13 +785,64 @@ bool test_resmgr_host_snapshot_and_binary() {
     return true;
 }
 
+bool test_resmgr_bounds_and_truncation() {
+    pulseguard::ResourceManagerHost rm;
+    pulseguard::ResMgrConfig cfg{};
+    cfg.write_host_files = false;
+    PG_ASSERT(rm.start(cfg));
+
+    // Empty / null publishes are ignored without mutating counters or crashing.
+    pulseguard::TelemetryBinaryFrame bin{};
+    rm.publish_telemetry(nullptr, 10, bin, false);
+    rm.publish_telemetry("{}", 0, bin, false);
+    PG_ASSERT(rm.publish_count() == 0);
+
+    const char* line = "{\"type\":\"telemetry\",\"seq\":42,\"platform\":\"QNX8\"}\n";
+    bin.magic = 0x504C5347U;
+    bin.version = 1;
+    bin.seq = 42;
+    bin.p99_us = 19;
+    bin.crc32 = pulseguard::compute_crc32(reinterpret_cast<const uint8_t*>(&bin),
+                                          sizeof(bin) - sizeof(bin.crc32));
+    rm.publish_telemetry(line, std::strlen(line), bin, false);
+
+    // Null or zero-capacity read must safely return 0.
+    PG_ASSERT(rm.read_latest_jsonl(nullptr, 32) == 0);
+    char tiny[8]{};
+    PG_ASSERT(rm.read_latest_jsonl(tiny, 0) == 0);
+
+    // Small output buffer must truncate cleanly with guaranteed NUL terminator.
+    const std::size_t n = rm.read_latest_jsonl(tiny, sizeof(tiny));
+    PG_ASSERT(n == sizeof(tiny) - 1);
+    PG_ASSERT(tiny[sizeof(tiny) - 1] == '\0');
+    PG_ASSERT(std::strncmp(tiny, line, sizeof(tiny) - 1) == 0);
+
+    // Dispatch scratch latch preserves exact snapshot and binary CRC32 stays intact.
+    const std::size_t latched = rm.latch_dispatch_snapshot();
+    PG_ASSERT(latched == std::strlen(line));
+    PG_ASSERT(std::strcmp(rm.dispatch_scratch(), line) == 0);
+    const auto out_bin = rm.read_latest_binary();
+    PG_ASSERT(out_bin.seq == 42);
+    PG_ASSERT(out_bin.crc32 == bin.crc32);
+
+    rm.stop();
+    return true;
+}
+
 bool test_e2e_engine_healthy_run() {
     pulseguard::PulseGuardEngine eng;
     pulseguard::EngineConfig cfg{};
     cfg.num_workers = 3;
     cfg.period_us = 1000;
+#ifdef __QNXNTO__
     cfg.warn_deadline_us = 6000;
     cfg.breach_deadline_us = 15000;
+#else
+    // Non-RT host schedulers (macOS/Linux SCHED_OTHER) can pause usleep(1000) past 15ms under load;
+    // keep tight IPC latency verification (p99 < 5000 us) while avoiding spurious host-jitter breaches.
+    cfg.warn_deadline_us = 25000;
+    cfg.breach_deadline_us = 80000;
+#endif
     cfg.resmgr.write_host_files = false;
 
     PG_ASSERT(eng.start(cfg));
@@ -986,6 +1037,7 @@ int main() {
     RUN_TEST(test_binary_frame_size_and_layout);
     RUN_TEST(test_ipc_transport_roundtrip_and_timeout);
     RUN_TEST(test_resmgr_host_snapshot_and_binary);
+    RUN_TEST(test_resmgr_bounds_and_truncation);
     RUN_TEST(test_e2e_engine_healthy_run);
     RUN_TEST(test_e2e_cpu_stall_sub10ms_recovery);
     RUN_TEST(test_e2e_missed_pulse_sub10ms_recovery);

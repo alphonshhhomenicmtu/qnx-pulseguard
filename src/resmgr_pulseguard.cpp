@@ -48,7 +48,8 @@ int pulseguard_io_read(resmgr_context_t* ctp, io_read_t* msg, RESMGR_OCB_T* ocb)
     }
 
     const std::size_t avail = total - off;
-    const std::size_t nbytes = std::min(static_cast<std::size_t>(msg->i.nbytes), avail);
+    const std::size_t req_bytes = static_cast<std::size_t>(_IO_READ_GET_NBYTES(msg));
+    const std::size_t nbytes = std::min(req_bytes, avail);
     if (nbytes == 0) {
         _IO_SET_READ_NBYTES(ctp, 0);
         return _RESMGR_NPARTS(0);
@@ -71,10 +72,13 @@ int pulseguard_io_devctl(resmgr_context_t* ctp, io_devctl_t* msg, RESMGR_OCB_T* 
 
     if (static_cast<unsigned int>(msg->i.dcmd) ==
         static_cast<unsigned int>(DCMD_PULSEGUARD_GET_BINARY)) {
+        if (static_cast<std::size_t>(msg->i.nbytes) < sizeof(TelemetryBinaryFrame)) {
+            return EINVAL;
+        }
         const TelemetryBinaryFrame frame = host->read_latest_binary();
-        void* dptr = _DEVCTL_DATA(msg->i);
-        std::memcpy(dptr, &frame, sizeof(frame));
         std::memset(&msg->o, 0, sizeof(msg->o));
+        void* dptr = _DEVCTL_DATA(msg->o);
+        std::memcpy(dptr, &frame, sizeof(frame));
         msg->o.ret_val = EOK;
         msg->o.nbytes = static_cast<int32_t>(sizeof(frame));
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(frame));
@@ -110,13 +114,27 @@ bool ResourceManagerHost::start(const ResMgrConfig& cfg) noexcept {
     if (!dpp) {
         return false;
     }
-    dispatch_ptr_ = dpp;
+    dispatch_context_t* ctp = dispatch_context_alloc(dpp);
+    if (!ctp) {
+        dispatch_destroy(dpp);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> dlock(dispatch_mtx_);
+        dispatch_ptr_ = dpp;
+        dispatch_ctp_ = ctp;
+    }
     running_.store(true, std::memory_order_release);
     if (pthread_create(&dispatch_tid_, nullptr, &ResourceManagerHost::dispatch_thread_entry,
                        this) != 0) {
         running_.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> dlock(dispatch_mtx_);
+            dispatch_ctp_ = nullptr;
+            dispatch_ptr_ = nullptr;
+        }
+        dispatch_context_free(ctp);
         dispatch_destroy(dpp);
-        dispatch_ptr_ = nullptr;
         return false;
     }
     dispatch_thread_started_ = true;
@@ -133,15 +151,29 @@ void ResourceManagerHost::stop() noexcept {
 
 #ifdef __QNXNTO__
     if (dispatch_thread_started_) {
-        if (dispatch_ptr_) {
-            dispatch_unblock(static_cast<dispatch_t*>(dispatch_ptr_));
+        {
+            std::lock_guard<std::mutex> dlock(dispatch_mtx_);
+            if (dispatch_ctp_) {
+                dispatch_unblock(static_cast<dispatch_context_t*>(dispatch_ctp_));
+            }
         }
         pthread_join(dispatch_tid_, nullptr);
         dispatch_thread_started_ = false;
     }
-    if (dispatch_ptr_) {
-        dispatch_destroy(static_cast<dispatch_t*>(dispatch_ptr_));
+    dispatch_context_t* ctp_to_free = nullptr;
+    dispatch_t* dpp_to_free = nullptr;
+    {
+        std::lock_guard<std::mutex> dlock(dispatch_mtx_);
+        ctp_to_free = static_cast<dispatch_context_t*>(dispatch_ctp_);
+        dpp_to_free = static_cast<dispatch_t*>(dispatch_ptr_);
+        dispatch_ctp_ = nullptr;
         dispatch_ptr_ = nullptr;
+    }
+    if (ctp_to_free) {
+        dispatch_context_free(ctp_to_free);
+    }
+    if (dpp_to_free) {
+        dispatch_destroy(dpp_to_free);
     }
     resmgr_id_ = -1;
 #endif
@@ -247,7 +279,11 @@ void ResourceManagerHost::run_qnx_dispatch_loop() noexcept {
         return;
     }
 
-    dispatch_context_t* ctp = dispatch_context_alloc(dpp);
+    dispatch_context_t* ctp = nullptr;
+    {
+        std::lock_guard<std::mutex> dlock(dispatch_mtx_);
+        ctp = static_cast<dispatch_context_t*>(dispatch_ctp_);
+    }
     if (!ctp) {
         resmgr_detach(dpp, resmgr_id_, _RESMGR_DETACH_ALL);
         resmgr_id_ = -1;
@@ -259,11 +295,14 @@ void ResourceManagerHost::run_qnx_dispatch_loop() noexcept {
         if (!next) {
             break;
         }
+        if (next != ctp) {
+            std::lock_guard<std::mutex> dlock(dispatch_mtx_);
+            dispatch_ctp_ = next;
+        }
         ctp = next;
         dispatch_handler(ctp);
     }
 
-    dispatch_context_free(ctp);
     if (resmgr_id_ != -1) {
         resmgr_detach(dpp, resmgr_id_, _RESMGR_DETACH_ALL);
         resmgr_id_ = -1;

@@ -91,7 +91,9 @@ private:
 #ifdef __QNXNTO__
     pthread_t dispatch_tid_{};
     bool dispatch_thread_started_{false};
+    std::mutex dispatch_mtx_{};
     void* dispatch_ptr_{nullptr};
+    void* dispatch_ctp_{nullptr};
     int resmgr_id_{-1};
 #endif
 };

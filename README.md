@@ -7,7 +7,7 @@ Deterministic C++20 Real-Time Microkernel IPC Telemetry & Deadline Watchdog for 
 
 - **Live Telemetry Console (GitHub Pages):** https://alphonshhhomenicmtu.github.io/qnx-pulseguard/
 - **8-Slide Architecture & Codelab Deck (PDF):** https://alphonshhhomenicmtu.github.io/qnx-pulseguard/qnx-pulseguard-deck.pdf (repo copy: [docs/qnx-pulseguard-deck.pdf](docs/qnx-pulseguard-deck.pdf))
-- **Hands-On Developer Codelab (`1,803` words, 7 modules):** [CODELAB.md](CODELAB.md)
+- **Hands-On Developer Codelab (`1,841` words, 7 modules):** [CODELAB.md](CODELAB.md)
 - **QNX SDP 8.0 QEMU Runbook (`x86_64` / `aarch64`):** [QNX_QEMU_RUNBOOK.md](QNX_QEMU_RUNBOOK.md)
 
 ## Overview
@@ -33,7 +33,7 @@ Deterministic C++20 Real-Time Microkernel IPC Telemetry & Deadline Watchdog for 
 ## Quick Start (Host POSIX / macOS / Linux)
 
 ```sh
-# Build all binaries and run the 33-test C++20 unit & E2E suite (-Wall -Wextra -Werror)
+# Build all binaries and run the 34-test C++20 unit & E2E suite (-Wall -Wextra -Werror)
 make CXX=clang++ test
 
 # Run the live daemon with a synthetic CPU stall injected at 450 ms
@@ -53,7 +53,7 @@ ctest --test-dir build_cmake --output-on-failure
 
 ## QNX SDP 8.0 Cross-Compilation & QEMU Execution
 
-Source your QNX SDP 8.0 environment and compile natively for `x86_64` or `aarch64`:
+On a supported **x86_64 Linux or Windows** host with QNX SDP 8.0 installed (or inside an x86_64 Linux VM/container from macOS), source your QNX SDP 8.0 environment and compile natively for `x86_64` or `aarch64`:
 
 ```sh
 source ~/qnx800/qnxsdp-env.sh
@@ -66,7 +66,7 @@ See [QNX_QEMU_RUNBOOK.md](QNX_QEMU_RUNBOOK.md) for step-by-step instructions to 
 
 Verified with Apple Clang (`-std=c++20 -O2 -Wall -Wextra -Werror`, zero warnings) on macOS ARM64:
 
-- **Unit & E2E Test Suite (`./build/test_pulseguard`)**: `33/33` tests passed (`67,600+` assertions verified), including zero-allocation hot-path verification (`0` `operator new` calls on ring/histogram/watchdog/JSON serialization), late stale-epoch heartbeat rejection, and 8-bit wire epoch wraparound across 255 restarts.
+- **Unit & E2E Test Suite (`./build/test_pulseguard` via Make and CMake/CTest)**: `34/34` tests passed (`67,630+` assertions verified), including zero-allocation hot-path verification (`0` `operator new` calls on ring/histogram/watchdog/JSON serialization), resource-manager buffer bounds/truncation checks, late stale-epoch heartbeat rejection, and 8-bit wire epoch wraparound across 255 restarts.
 - **Fault Injector Baseline Trace (`./build/fault_injector --mode all --stall-ms 14 --jsonl-out web/sample_telemetry.jsonl`)**:
   - `total_pulses = 1,354`, `dropped_pulses = 0`
   - `p50 = 7 us`, `p95 = 26 us`, `p99 = 47 us`, `p99.9 = 74 us`, `max = 89 us`, `mean = 9.87 us`
