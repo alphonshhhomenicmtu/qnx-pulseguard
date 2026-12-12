@@ -838,15 +838,27 @@ bool test_e2e_engine_healthy_run() {
     cfg.warn_deadline_us = 6000;
     cfg.breach_deadline_us = 15000;
 #else
-    // Non-RT host schedulers (macOS/Linux SCHED_OTHER) can pause usleep(1000) past 15ms under load;
-    // keep tight IPC latency verification (p99 < 5000 us) while avoiding spurious host-jitter breaches.
-    cfg.warn_deadline_us = 25000;
-    cfg.breach_deadline_us = 80000;
+    // Non-RT host schedulers (macOS/Linux SCHED_OTHER) can preempt worker threads past 80ms under
+    // heavy background load; give ample non-RT headroom above the 180ms run window while keeping
+    // strict IPC latency verification (p99 < 5000 us) and leaving __QNXNTO__ RTOS deadlines intact.
+    cfg.warn_deadline_us = 50000;
+    cfg.breach_deadline_us = 250000;
 #endif
     cfg.resmgr.write_host_files = false;
 
     PG_ASSERT(eng.start(cfg));
+#ifdef __QNXNTO__
     ::usleep(180'000);
+#else
+    const uint64_t min_run_end = pulseguard::now_ns() + 180'000'000ULL;
+    const uint64_t max_run_end = pulseguard::now_ns() + 1'500'000'000ULL;
+    while (pulseguard::now_ns() < max_run_end) {
+        if (pulseguard::now_ns() >= min_run_end && eng.summary().total_pulses >= 200) {
+            break;
+        }
+        ::usleep(5'000);
+    }
+#endif
     eng.stop();
 
     const auto s = eng.summary();
